@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="apim" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#32d2f2"/>
+      <stop offset="100%" stop-color="#198ab3"/>
+    </linearGradient>
+  </defs>
+  <path d="M52 38a10 10 0 00-9.8-10A14 14 0 0016 30a12 12 0 001 24h33a10 10 0 002-16z" fill="url(#apim)"/>
+</svg>

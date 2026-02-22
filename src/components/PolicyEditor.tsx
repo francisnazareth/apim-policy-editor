@@ -1,6 +1,17 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, type ReactNode } from "react";
+import {
+  buildScopeFrames,
+  getParentScopeKeys,
+  getProductsForApi,
+  MOCK_APIS,
+  type ScopeFrame,
+  type PolicyScopeLevel,
+  type PolicyScope,
+  type ProductPolicies,
+  type Product,
+} from "@/data/mockData";
 /* ══════════════════════════════════════════════════════════
    Types
    ══════════════════════════════════════════════════════════ */
@@ -36,7 +47,7 @@ interface PolicyNode {
 
 type LaneId = "inbound" | "backend" | "outbound" | "on-error";
 
-interface PolicyLane {
+export interface PolicyLane {
   id: LaneId;
   label: string;
   description: string;
@@ -246,7 +257,7 @@ function PolicyChip({
       {!locked && (
       <button
         onClick={(e) => { e.stopPropagation(); onDelete(); }}
-        className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#da1e28] text-white text-[10px]
+        className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#da1e28] text-white text-[10px]
                    flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-10"
         title="Remove policy"
       >
@@ -332,7 +343,8 @@ function ScrollableFlow({ children, tall }: { children: React.ReactNode; tall?: 
           <div className="absolute left-0 top-0 bottom-0 w-10 bg-gradient-to-r from-white to-transparent z-10 pointer-events-none rounded-l" />
           <button
             onClick={() => scroll(-1)}
-            className="absolute left-1 top-1/2 -translate-y-1/2 z-20 w-6 h-6 rounded bg-[#e0e0e0]/80 flex items-center justify-center text-[#525252] hover:bg-[#c6c6c6] hover:text-[#161616] transition-colors"
+            className="absolute left-1 top-1/2 -translate-y-1/2 z-20 w-6 h-6 rounded bg-[#e0e0e0]/80 flex items-center justify-center text-[#525252] hover:bg-[#c6c6c6] hover:text-[#161616] transition-all hover:-translate-x-0.5 cursor-pointer"
+            title="Scroll to see more policies"
           >
             <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" strokeWidth={3} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" /></svg>
           </button>
@@ -344,7 +356,8 @@ function ScrollableFlow({ children, tall }: { children: React.ReactNode; tall?: 
           <div className="absolute right-0 top-0 bottom-0 w-10 bg-gradient-to-l from-white to-transparent z-10 pointer-events-none rounded-r" />
           <button
             onClick={() => scroll(1)}
-            className="absolute right-1 top-1/2 -translate-y-1/2 z-20 w-6 h-6 rounded bg-[#e0e0e0]/80 flex items-center justify-center text-[#525252] hover:bg-[#c6c6c6] hover:text-[#161616] transition-colors"
+            className="absolute right-1 top-1/2 -translate-y-1/2 z-20 w-6 h-6 rounded bg-[#e0e0e0]/80 flex items-center justify-center text-[#525252] hover:bg-[#c6c6c6] hover:text-[#161616] transition-all hover:translate-x-0.5 cursor-pointer"
+            title="Scroll to see more policies"
           >
             <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" strokeWidth={3} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
           </button>
@@ -352,7 +365,7 @@ function ScrollableFlow({ children, tall }: { children: React.ReactNode; tall?: 
       )}
       <div
         ref={scrollRef}
-        className={`flex items-center overflow-x-auto gap-0 scrollbar-hide ${tall ? "min-h-[120px] py-2" : ""}`}
+        className={`flex items-center overflow-x-auto gap-0 scrollbar-hide ${tall ? "min-h-[120px] pt-3 pb-2" : "pt-3 pb-2"}`}
         style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
       >
         {children}
@@ -892,12 +905,9 @@ function generatePolicyXml(lanes: PolicyLane[]): string {
   return `<policies>\n${sections.join("\n")}\n</policies>`;
 }
 
-/* ══════════════════════════════════════════════════════════
-   Main Component
-   ══════════════════════════════════════════════════════════ */
-export default function PolicyEditor() {
-
-  const [lanes, setLanes] = useState<PolicyLane[]>([
+/* ── Factory: create a fresh set of 4 lanes ── */
+function createDefaultLanes(): PolicyLane[] {
+  return [
     {
       id: "inbound",
       label: "INBOUND",
@@ -945,19 +955,624 @@ export default function PolicyEditor() {
       accentColor: "bg-[#da1e28]",
       nodes: [],
     },
-  ]);
+  ];
+}
+
+/* ── Scope-level badge colors ── */
+function scopeLevelBadge(level: string) {
+  switch (level) {
+    case "product": return { bg: "bg-purple-50", text: "text-purple-700", border: "border-purple-200", label: "Product" };
+    case "all-apis": return { bg: "bg-blue-50", text: "text-blue-700", border: "border-blue-200", label: "All APIs" };
+    case "api": return { bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200", label: "API" };
+    case "operation": return { bg: "bg-amber-50", text: "text-amber-700", border: "border-amber-200", label: "Operation" };
+    default: return { bg: "bg-gray-50", text: "text-gray-700", border: "border-gray-200", label: level };
+  }
+}
+
+/* ── Softened frame styling by scope level ── */
+const FRAME_STYLES: Record<string, { bg: string; border: string; labelBg: string; labelText: string }> = {
+  "all-apis": { bg: "bg-gray-50/60", border: "border-gray-200/70", labelBg: "bg-gray-100", labelText: "text-gray-500" },
+  "api": { bg: "bg-slate-50/50", border: "border-slate-200/70", labelBg: "bg-slate-100", labelText: "text-slate-600" },
+  "operation": { bg: "bg-white", border: "border-blue-200/60", labelBg: "bg-blue-50", labelText: "text-blue-700" },
+  "product": { bg: "bg-white", border: "border-purple-200/60", labelBg: "bg-purple-50", labelText: "text-purple-700" },
+};
+
+/* ── Nested scope frame rectangle (softened) ── */
+function ScopeFrameWrapper({
+  frames,
+  depth,
+  children,
+}: {
+  frames: ScopeFrame[];
+  depth: number;
+  children: ReactNode;
+}) {
+  if (depth >= frames.length) return <>{children}</>;
+
+  const frame = frames[depth];
+  const style = FRAME_STYLES[frame.level] ?? FRAME_STYLES["all-apis"];
+  const isLast = depth === frames.length - 1;
+
+  return (
+    <div className={`relative rounded-lg ${style.bg} ${isLast ? "" : `border ${style.border}`}`}>
+      {/* Subtle label tag */}
+      <div className={`absolute -top-2.5 left-4 px-2 py-0.5 text-[10px] font-medium rounded ${style.labelBg} ${style.labelText} z-10`}>
+        Policies from: {frame.label}
+      </div>
+
+      <div className={`${isLast ? "pt-4" : "pt-5 px-3 pb-3"}`}>
+        <ScopeFrameWrapper frames={frames} depth={depth + 1}>
+          {children}
+        </ScopeFrameWrapper>
+      </div>
+    </div>
+  );
+}
+
+/* ── Inherited policy chip (faded, locked) ── */
+function InheritedPolicyChip({
+  node,
+  source,
+}: {
+  node: PolicyNode;
+  source: string;
+}) {
+  const tag = getCategoryTagStyle(node.category);
+  return (
+    <div
+      className="opacity-50 cursor-default"
+      title={`Inherited policy (read-only). Edit at ${source} scope.`}
+    >
+      <div className={`border ${tag.border} border-opacity-30 bg-gray-50 rounded px-2 py-1 flex items-center gap-1.5`}>
+        <svg className="w-3 h-3 text-gray-400 shrink-0" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+        </svg>
+        <span className="text-xs leading-none">{node.icon}</span>
+        <span className={`text-[11px] font-medium ${tag.text} opacity-70 whitespace-nowrap`}>{node.name}</span>
+      </div>
+    </div>
+  );
+}
+
+/* ── Inherited scope section (read-only, collapsible) ── */
+function InheritedScopeSection({
+  scopeLabel,
+  scopeLevel,
+  lanes,
+}: {
+  scopeLabel: string;
+  scopeLevel: PolicyScopeLevel;
+  lanes: PolicyLane[];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const totalPolicies = lanes.reduce((s, l) => s + l.nodes.filter(n => n.id !== "forward-request-locked").length, 0);
+
+  if (totalPolicies === 0) {
+    return (
+      <div className="flex items-center gap-2 px-4 py-2 bg-gray-50/50 rounded-lg border border-gray-100">
+        <span className="text-[10px]">🔒</span>
+        <span className="text-[11px] text-gray-400">Inherited from <strong className="font-medium text-gray-500">{scopeLabel}</strong></span>
+        <span className="text-[9px] text-gray-300 bg-gray-100 rounded px-1.5 py-0.5">read‑only at this scope</span>
+        <span className="text-[10px] text-gray-300 ml-auto">No policies defined</span>
+      </div>
+    );
+  }
+
+  const badge = scopeLevelBadge(scopeLevel);
+
+  return (
+    <div className="rounded-lg border border-gray-100 bg-gray-50/50 overflow-hidden">
+      <button
+        onClick={() => setExpanded(!expanded)}
+        className="w-full flex items-center gap-2 px-4 py-2.5 text-left hover:bg-gray-50 transition-colors"
+      >
+        <span className="text-[10px]">🔒</span>
+        <span className="text-[11px] text-gray-500">
+          Inherited from <strong className="font-medium text-gray-600">{scopeLabel}</strong>
+        </span>
+        <span className="text-[9px] text-gray-300 bg-gray-100 rounded px-1.5 py-0.5">read‑only at this scope</span>
+        <span className={`text-[10px] font-medium ml-auto px-2 py-0.5 rounded-full border transition-colors ${
+          expanded
+            ? "bg-gray-200 text-gray-600 border-gray-300"
+            : "bg-gray-100 text-gray-500 border-gray-200 hover:bg-gray-200 hover:text-gray-700"
+        }`} title="View inherited policies">
+          {totalPolicies} {totalPolicies === 1 ? "policy" : "policies"}
+        </span>
+        <svg
+          className={`w-3 h-3 text-gray-400 transition-transform duration-150 ${expanded ? "rotate-180" : ""}`}
+          fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+        </svg>
+      </button>
+
+      {expanded && (
+        <div className="px-4 pb-3 space-y-2">
+          {/* Execution order hint */}
+          <p className="text-[10px] text-gray-400 italic">
+            Executed before policies defined at this scope
+          </p>
+
+          {lanes.map((lane) => {
+            const nodes = lane.nodes.filter(n => n.id !== "forward-request-locked");
+            if (nodes.length === 0) return null;
+            return (
+              <div key={lane.id} className="flex items-center gap-2 flex-wrap">
+                <span className="text-[9px] font-semibold text-gray-400 uppercase tracking-wider w-16 shrink-0">{lane.label}</span>
+                {nodes.map((node) => (
+                  <InheritedPolicyChip key={node.id} node={node} source={scopeLabel} />
+                ))}
+              </div>
+            );
+          })}
+
+          {/* Read-only microcopy */}
+          <p className="text-[9px] text-gray-300 pt-1 border-t border-gray-100">
+            Applied at runtime · Cannot be edited here
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── Product Policies flyout panel ── */
+function ProductPoliciesPanel({
+  products,
+  onClose,
+}: {
+  products: { product: Product; policies: ProductPolicies }[];
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [onClose]);
+
+  const laneLabels = [
+    { key: "inbound" as const, label: "INBOUND", color: "bg-gray-400" },
+    { key: "outbound" as const, label: "OUTBOUND", color: "bg-gray-400" },
+    { key: "backend" as const, label: "BACKEND", color: "bg-gray-400" },
+    { key: "onError" as const, label: "ON-ERROR", color: "bg-gray-400" },
+  ];
+
+  return (
+    <div className="fixed inset-0 bg-black/10 z-50 flex items-center justify-center">
+      <div
+        ref={ref}
+        className="bg-white rounded-lg shadow-xl border border-gray-200 w-[420px] max-h-[520px] flex flex-col overflow-hidden"
+      >
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-bold text-gray-800">Product Policies <span className="font-normal text-gray-400">(Read-only · Applied at runtime by subscription)</span></h3>
+          </div>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-lg">×</button>
+        </div>
+
+        {/* Product list */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+          {products.map(({ product, policies }) => {
+            const allEntries = [
+              ...policies.inbound.map((p) => ({ ...p, lane: "inbound" })),
+              ...policies.outbound.map((p) => ({ ...p, lane: "outbound" })),
+              ...policies.backend.map((p) => ({ ...p, lane: "backend" })),
+              ...policies.onError.map((p) => ({ ...p, lane: "onError" })),
+            ];
+
+            return (
+              <div key={product.id}>
+                <h4 className="text-sm font-bold text-gray-800 mb-2">{product.name}</h4>
+
+                {laneLabels.map(({ key, label, color }) => {
+                  const entries = key === "onError" ? policies.onError : policies[key];
+                  if (entries.length === 0) return null;
+                  return (
+                    <div key={key} className="mb-2">
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <div className={`w-2 h-2 rounded-sm ${color}`} />
+                        <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">{label}</span>
+                      </div>
+                      <div className="space-y-1 pl-3.5">
+                        {entries.map((entry, idx) => (
+                          <div key={idx} className="flex items-center gap-2">
+                            <span className="text-emerald-500 text-xs">✓</span>
+                            <span className="text-xs text-gray-700">{entry.name}</span>
+                            {entry.detail && (
+                              <span className="text-[10px] text-gray-400">({entry.detail})</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {allEntries.length === 0 && (
+                  <p className="text-[10px] text-gray-300 italic pl-3.5">No policies defined</p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3 border-t border-gray-100">
+          <p className="text-[10px] text-gray-400 italic">
+            Product policies apply at runtime based on the subscription used.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Product policies row in inherited area ── */
+function ProductPoliciesRow({
+  scopeKey,
+  scopeLevel,
+}: {
+  scopeKey: string;
+  scopeLevel: PolicyScopeLevel;
+}) {
+  const [showPanel, setShowPanel] = useState(false);
+
+  // Determine the API id from the scope
+  let apiId: string | null = null;
+  if (scopeLevel === "api") {
+    apiId = scopeKey.replace("api:", "");
+  } else if (scopeLevel === "operation") {
+    const parts = scopeKey.split(":");
+    apiId = parts[1];
+  } else if (scopeLevel === "all-apis") {
+    apiId = null; // all-apis: show all products
+  }
+
+  // Get products relevant to this scope
+  const products = apiId
+    ? getProductsForApi(apiId)
+    : MOCK_APIS.flatMap((api) => getProductsForApi(api.id))
+        .filter((v, i, a) => a.findIndex((x) => x.product.id === v.product.id) === i);
+
+  if (products.length === 0) return null;
+
+  const totalProductPolicies = products.reduce((s, { policies }) =>
+    s + policies.inbound.length + policies.outbound.length + policies.backend.length + policies.onError.length, 0);
+
+  return (
+    <>
+      <div className="rounded-lg border border-gray-100 bg-gray-50/50 overflow-hidden">
+        <button
+          onClick={() => setShowPanel(true)}
+          className="w-full flex items-center gap-2 px-4 py-2.5 text-left hover:bg-gray-50 transition-colors"
+        >
+          <span className="text-[10px]">🔒</span>
+          <span className="text-[11px] text-gray-500">
+            <strong className="font-medium text-gray-600">Products</strong> ({products.length})
+          </span>
+          <span className="text-[9px] text-gray-300 bg-gray-100 rounded px-1.5 py-0.5">read‑only at this scope</span>
+          <span className={`text-[10px] font-medium ml-auto px-2 py-0.5 rounded-full border transition-colors
+            bg-gray-100 text-gray-500 border-gray-200 hover:bg-gray-200 hover:text-gray-700
+          `} title="View product policies">
+            {totalProductPolicies} {totalProductPolicies === 1 ? "policy" : "policies"}
+          </span>
+          <svg
+            className="w-3 h-3 text-gray-400"
+            fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+          </svg>
+        </button>
+
+        {/* Product names preview */}
+        <div className="px-4 pb-2 flex items-center gap-1.5 flex-wrap">
+          {products.map(({ product }, i) => (
+            <span key={product.id} className="text-[10px] text-gray-500">
+              {i > 0 && <span className="text-gray-300 mr-1.5">·</span>}{product.name}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {showPanel && (
+        <ProductPoliciesPanel products={products} onClose={() => setShowPanel(false)} />
+      )}
+    </>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════
+   Effective Policy XML Generator (merged from all scopes)
+   ══════════════════════════════════════════════════════════ */
+interface EffectivePolicyEntry {
+  node: PolicyNode;
+  sourceLabel: string;
+  sourceLevel: PolicyScopeLevel;
+}
+
+function buildEffectivePolicyEntries(
+  currentLanes: PolicyLane[],
+  currentLabel: string,
+  currentLevel: PolicyScopeLevel,
+  parentLanesList: PolicyLane[][],
+  parentScopes: { key: string; label: string; level: PolicyScopeLevel }[],
+): Record<LaneId, EffectivePolicyEntry[]> {
+  const laneIds: LaneId[] = ["inbound", "backend", "outbound", "on-error"];
+  const result: Record<LaneId, EffectivePolicyEntry[]> = {
+    inbound: [], backend: [], outbound: [], "on-error": [],
+  };
+
+  for (const laneId of laneIds) {
+    // Gather nodes from parent scopes (in order)
+    for (let i = 0; i < parentLanesList.length; i++) {
+      const parentLane = parentLanesList[i].find((l) => l.id === laneId);
+      if (parentLane) {
+        for (const node of parentLane.nodes) {
+          if (node.id !== "forward-request-locked") {
+            result[laneId].push({ node, sourceLabel: parentScopes[i].label, sourceLevel: parentScopes[i].level });
+          }
+        }
+      }
+    }
+    // Gather nodes from current scope
+    const currentLane = currentLanes.find((l) => l.id === laneId);
+    if (currentLane) {
+      for (const node of currentLane.nodes) {
+        if (node.id !== "forward-request-locked") {
+          result[laneId].push({ node, sourceLabel: currentLabel, sourceLevel: currentLevel });
+        }
+      }
+    }
+  }
+  return result;
+}
+
+function generateEffectivePolicyXml(
+  currentLanes: PolicyLane[],
+  currentLabel: string,
+  currentLevel: PolicyScopeLevel,
+  parentLanesList: PolicyLane[][],
+  parentScopes: { key: string; label: string; level: PolicyScopeLevel }[],
+): string {
+  const indent = (n: number) => "    ".repeat(n);
+
+  const renderNode = (node: PolicyNode, depth: number): string => {
+    const attrs = Object.entries(node.config)
+      .filter(([, v]) => v !== "")
+      .map(([k, v]) => `${k}="${v}"`)
+      .join(" ");
+    return `${indent(depth)}<${node.name}${attrs ? " " + attrs : ""} />`;
+  };
+
+  const entries = buildEffectivePolicyEntries(currentLanes, currentLabel, currentLevel, parentLanesList, parentScopes);
+  const laneIds: LaneId[] = ["inbound", "backend", "outbound", "on-error"];
+
+  const sections = laneIds.map((laneId) => {
+    const tag = laneId;
+    const laneEntries = entries[laneId];
+
+    if (laneEntries.length === 0) {
+      return `${indent(1)}<${tag}>\n${indent(2)}<!-- no policies -->\n${indent(1)}</${tag}>`;
+    }
+
+    const body = laneEntries.map(({ node, sourceLabel }) =>
+      `${indent(2)}${renderNode(node, 0).trim()}  <!-- from: ${sourceLabel} -->`
+    ).join("\n");
+    return `${indent(1)}<${tag}>\n${body}\n${indent(1)}</${tag}>`;
+  });
+
+  return `<!-- Effective policy (merged from all scopes) -->\n<policies>\n${sections.join("\n")}\n</policies>`;
+}
+
+/* ── Effective Policy visual diff panel ── */
+function EffectivePolicyPanel({
+  currentLanes,
+  currentLabel,
+  currentLevel,
+  parentLanesList,
+  parentScopes,
+  onCopy,
+  xmlCopied,
+}: {
+  currentLanes: PolicyLane[];
+  currentLabel: string;
+  currentLevel: PolicyScopeLevel;
+  parentLanesList: PolicyLane[][];
+  parentScopes: { key: string; label: string; level: PolicyScopeLevel }[];
+  onCopy: () => void;
+  xmlCopied: boolean;
+}) {
+  const [viewMode, setViewMode] = useState<"visual" | "xml">("visual");
+  const entries = buildEffectivePolicyEntries(currentLanes, currentLabel, currentLevel, parentLanesList, parentScopes);
+  const laneIds: LaneId[] = ["inbound", "backend", "outbound", "on-error"];
+
+  // Gather all unique sources in order
+  const allSources: { label: string; level: PolicyScopeLevel }[] = [
+    ...parentScopes.map((ps) => ({ label: ps.label, level: ps.level })),
+    { label: currentLabel, level: currentLevel },
+  ];
+
+  return (
+    <div className="bg-white w-[420px] shrink-0 flex flex-col overflow-hidden border-l border-gray-200 shadow-lg">
+      {/* Header */}
+      <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+        <div>
+          <h3 className="text-xs font-bold text-gray-800 uppercase tracking-wider">Effective Policy</h3>
+          <p className="text-[10px] text-gray-400 mt-0.5">Merged from {allSources.length} scope{allSources.length > 1 ? "s" : ""}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="flex rounded overflow-hidden border border-gray-200 text-[10px]">
+            <button
+              onClick={() => setViewMode("visual")}
+              className={`px-2.5 py-1 font-medium transition-colors ${viewMode === "visual" ? "bg-[#0f62fe] text-white" : "bg-white text-gray-500 hover:bg-gray-50"}`}
+            >Diff</button>
+            <button
+              onClick={() => setViewMode("xml")}
+              className={`px-2.5 py-1 font-medium border-l border-gray-200 transition-colors ${viewMode === "xml" ? "bg-[#0f62fe] text-white" : "bg-white text-gray-500 hover:bg-gray-50"}`}
+            >XML</button>
+          </div>
+          <button
+            onClick={onCopy}
+            className="text-[10px] text-gray-400 hover:text-gray-700 border border-gray-200 rounded px-2 py-1 hover:border-gray-400 transition-colors"
+          >
+            {xmlCopied ? "✓" : "Copy"}
+          </button>
+        </div>
+      </div>
+
+      {/* Scope legend */}
+      <div className="px-5 py-3 border-b border-gray-50 space-y-1">
+        {allSources.map((src, i) => {
+          const badge = scopeLevelBadge(src.level);
+          const isCurrentScope = i === allSources.length - 1;
+          return (
+            <div key={src.label} className="flex items-center gap-2">
+              <span className="text-[10px]">{isCurrentScope ? "✏️" : "✅"}</span>
+              <span className={`text-[9px] font-medium px-1.5 py-0.5 rounded ${badge.bg} ${badge.text}`}>{badge.label}</span>
+              <span className="text-[11px] text-gray-600">{src.label}</span>
+              {isCurrentScope && <span className="text-[9px] text-[#0f62fe] font-medium">(this scope)</span>}
+            </div>
+          );
+        })}
+      </div>
+
+      {viewMode === "visual" ? (
+        <div className="flex-1 overflow-auto px-5 py-4 space-y-4">
+          {laneIds.map((laneId) => {
+            const laneEntries = entries[laneId];
+            if (laneEntries.length === 0) return (
+              <div key={laneId}>
+                <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">{laneId}</h4>
+                <p className="text-[10px] text-gray-300 italic">No policies</p>
+              </div>
+            );
+            return (
+              <div key={laneId}>
+                <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">{laneId}</h4>
+                <div className="space-y-1">
+                  {laneEntries.map((entry, idx) => {
+                    const srcBadge = scopeLevelBadge(entry.sourceLevel);
+                    const isCurrent = entry.sourceLabel === currentLabel;
+                    return (
+                      <div
+                        key={`${entry.node.id}-${idx}`}
+                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded border ${
+                          isCurrent
+                            ? "bg-blue-50/60 border-blue-200/70"
+                            : "bg-gray-50/60 border-gray-100"
+                        }`}
+                      >
+                        <span className="text-xs">{entry.node.icon}</span>
+                        <span className="text-[11px] font-medium text-gray-700 flex-1">{entry.node.name}</span>
+                        <span className={`text-[8px] font-semibold px-1.5 py-0.5 rounded ${srcBadge.bg} ${srcBadge.text} whitespace-nowrap`}>
+                          {entry.sourceLabel}
+                        </span>
+                        <span className="text-[9px]">{isCurrent ? "✏️" : "🔒"}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <pre className="flex-1 overflow-auto p-5 text-xs font-mono leading-relaxed whitespace-pre bg-gray-900 text-green-300">
+          {generateEffectivePolicyXml(currentLanes, currentLabel, currentLevel, parentLanesList, parentScopes)}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════
+   Main Component
+   ══════════════════════════════════════════════════════════ */
+export default function PolicyEditor({
+  scopeKey = "all-apis",
+  scopeLevel = "all-apis",
+  scopeLabel = "All APIs",
+  scopeBreadcrumb = "All APIs",
+  allScopeLanesRef,
+}: {
+  scopeKey?: string;
+  scopeLevel?: string;
+  scopeLabel?: string;
+  scopeBreadcrumb?: string;
+  allScopeLanesRef?: React.MutableRefObject<Record<string, PolicyLane[]>>;
+}) {
+
+  /* Per-scope policy storage — use shared ref if provided */
+  const localRef = useRef<Record<string, PolicyLane[]>>({});
+  const allScopeLanes = allScopeLanesRef ?? localRef;
+
+  // Get or create lanes for the current scope
+  if (!allScopeLanes.current[scopeKey]) {
+    allScopeLanes.current[scopeKey] = createDefaultLanes();
+  }
+
+  const [lanes, setLanesRaw] = useState<PolicyLane[]>(allScopeLanes.current[scopeKey]);
+
+  // Wrap setLanes to persist changes back to the ref
+  const setLanes: typeof setLanesRaw = useCallback((action) => {
+    setLanesRaw((prev) => {
+      const next = typeof action === "function" ? action(prev) : action;
+      allScopeLanes.current[scopeKey] = next;
+      return next;
+    });
+  }, [scopeKey]);
+
+  // Switch lanes when scope changes
+  useEffect(() => {
+    if (!allScopeLanes.current[scopeKey]) {
+      allScopeLanes.current[scopeKey] = createDefaultLanes();
+    }
+    setLanesRaw(allScopeLanes.current[scopeKey]);
+    setSelectedNodeId(null);
+  }, [scopeKey]);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [pickerState, setPickerState] = useState<{ laneId: LaneId; insertIndex: number } | null>(null);
   const [showXml, setShowXml] = useState(false);
   const [xmlCopied, setXmlCopied] = useState(false);
   const [dragState, setDragState] = useState<{ laneId: string; nodeIndex: number } | null>(null);
+  const [showEffective, setShowEffective] = useState(false);
+  const [showRuntimeDetails, setShowRuntimeDetails] = useState(false);
   const [expandedLanes, setExpandedLanes] = useState<Record<LaneId, boolean>>({
     inbound: true,
     backend: false,
     outbound: false,
     "on-error": false,
   });
+
+  /* ── Compute parent scopes for inherited policy display ── */
+  const parentScopes = getParentScopeKeys(scopeKey, scopeLevel as PolicyScopeLevel);
+  const parentLanesList = parentScopes.map((ps) => allScopeLanes.current[ps.key] ?? createDefaultLanes());
+
+  /* ── Runtime summary (inherited + product policies) ── */
+  const inheritedPolicyCount = parentLanesList.reduce(
+    (sum, pLanes) => sum + pLanes.reduce((s, l) => s + l.nodes.filter(n => n.id !== "forward-request-locked").length, 0), 0
+  );
+
+  // Product policy info for summary
+  let runtimeApiId: string | null = null;
+  if (scopeLevel === "api") runtimeApiId = scopeKey.replace("api:", "");
+  else if (scopeLevel === "operation") runtimeApiId = scopeKey.split(":")[1];
+  const runtimeProducts = scopeLevel !== "product"
+    ? (runtimeApiId
+        ? getProductsForApi(runtimeApiId)
+        : MOCK_APIS.flatMap((a) => getProductsForApi(a.id))
+            .filter((v, i, arr) => arr.findIndex((x) => x.product.id === v.product.id) === i))
+    : [];
+  const runtimeProductPolicyCount = runtimeProducts.reduce(
+    (s, { policies: p }) => s + p.inbound.length + p.outbound.length + p.backend.length + p.onError.length, 0
+  );
+  const runtimeProductNames = runtimeProducts.map(({ product }) => product.name);
+  const hasRuntimePolicies = inheritedPolicyCount > 0 || runtimeProducts.length > 0;
 
   const toggleLane = (laneId: LaneId) =>
     setExpandedLanes((prev) => ({ ...prev, [laneId]: !prev[laneId] }));
@@ -990,6 +1605,7 @@ export default function PolicyEditor() {
         )
       );
       setSelectedNodeId(newNode.id);
+      setExpandedLanes((prev) => ({ ...prev, [pickerState.laneId]: true }));
       setPickerState(null);
     },
     [pickerState]
@@ -1045,41 +1661,105 @@ export default function PolicyEditor() {
 
   /* ── Copy XML ── */
   const copyXml = () => {
-    navigator.clipboard.writeText(generatePolicyXml(lanes));
+    const xml = showEffective
+      ? generateEffectivePolicyXml(lanes, scopeLabel, scopeLevel as PolicyScopeLevel, parentLanesList, parentScopes)
+      : generatePolicyXml(lanes);
+    navigator.clipboard.writeText(xml);
     setXmlCopied(true);
     setTimeout(() => setXmlCopied(false), 2000);
   };
 
-  const totalPolicies = lanes.reduce((s, l) => s + l.nodes.length, 0);
+  const totalPolicies = lanes.reduce((s, l) => s + l.nodes.filter(n => n.id !== "forward-request-locked").length, 0);
 
   return (
-    <div className="flex flex-col h-screen bg-white">
+    <div className="flex flex-col h-screen bg-[#fafafa]">
       {/* ─── Header ─── */}
-      <div className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between shrink-0">
+      <div className="bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-4">
           <div>
-            <h1 className="text-lg font-bold text-gray-800 flex items-center gap-2">
-              <svg className="w-5 h-5 text-[#0f62fe]" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 010 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 010-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-              </svg>
-              API Policy Editor
-            </h1>
-            <p className="text-xs text-gray-400 mt-0.5">Design API policies visually — drag, drop, and configure</p>
+            <div className="flex items-center gap-2">
+              <h1 className="text-base font-bold text-gray-800 flex items-center gap-2">
+                <svg className="w-4 h-4 text-[#0f62fe]" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
+                </svg>
+                Editing: {scopeLabel}
+              </h1>
+              {(() => {
+                const badge = scopeLevelBadge(scopeLevel);
+                return (
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${badge.bg} ${badge.text} ${badge.border}`}>
+                    {badge.label}
+                  </span>
+                );
+              })()}
+            </div>
+            <p className="text-[11px] text-gray-400 mt-0.5">{scopeBreadcrumb}</p>
+            {/* ── Inline runtime summary ── */}
+            {hasRuntimePolicies && (
+              <div className="flex items-center gap-1.5 mt-1">
+                <span className="text-[10px] text-emerald-600">✓</span>
+                <span className="text-[10px] text-gray-400">
+                  Runtime:
+                  {parentScopes.map((ps, i) => {
+                    const cnt = (allScopeLanes.current[ps.key] ?? createDefaultLanes())
+                      .reduce((s, l) => s + l.nodes.filter(n => n.id !== "forward-request-locked").length, 0);
+                    return <span key={ps.key}>{i > 0 ? " · " : " "}<span className="text-gray-500">{ps.label}</span> ({cnt})</span>;
+                  })}
+                  {runtimeProducts.length > 0 && (
+                    <>
+                      {parentScopes.length > 0 && " · "}
+                      <span className="text-gray-500">Products: {runtimeProductNames.join(", ")}</span>
+                      {" "}({runtimeProductPolicyCount})
+                    </>
+                  )}
+                </span>
+                {runtimeProducts.length > 0 && (
+                  <button
+                    onClick={() => setShowRuntimeDetails(!showRuntimeDetails)}
+                    className={`text-[10px] font-medium ml-1 px-2 py-0.5 rounded-full border transition-colors ${
+                      showRuntimeDetails
+                        ? "bg-[#0f62fe]/10 text-[#0f62fe] border-[#0f62fe]/30"
+                        : "bg-gray-100 text-gray-500 border-gray-200 hover:bg-[#0f62fe]/10 hover:text-[#0f62fe] hover:border-[#0f62fe]/30"
+                    }`}
+                  >
+                    Products ({runtimeProducts.length}) · {showRuntimeDetails ? "Hide" : "View"}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           <span className="text-xs text-gray-400">{totalPolicies} {totalPolicies === 1 ? "policy" : "policies"}</span>
+
+          {/* Effective policy toggle */}
+          {parentScopes.length > 0 && (
+            <button
+              onClick={() => { setShowEffective(!showEffective); if (!showEffective) setShowXml(true); }}
+              className={`px-3 py-1.5 rounded text-xs font-medium border transition-colors ${
+                showEffective
+                  ? "bg-emerald-600 text-white border-emerald-600"
+                  : "bg-white text-gray-500 border-gray-200 hover:border-emerald-400 hover:text-emerald-600"
+              }`}
+              title="Show the merged effective policy from all inherited scopes"
+            >
+              {showEffective ? "✓ Effective Policy" : "Effective Policy"}
+            </button>
+          )}
+
           <button
-            onClick={() => setShowXml(!showXml)}
+            onClick={() => {
+              if (showEffective) { setShowEffective(false); setShowXml(false); }
+              else { setShowXml(!showXml); }
+            }}
             className={`px-3 py-1.5 rounded text-xs font-medium border transition-colors ${
-              showXml
+              showXml || showEffective
                 ? "bg-[#0f62fe] text-white border-[#0f62fe]"
                 : "bg-white text-[#525252] border-[#c6c6c6] hover:border-[#0f62fe] hover:text-[#0f62fe]"
             }`}
           >
-            {showXml ? "Hide XML" : "View XML"}
+            {showXml || showEffective ? "Hide" : "View XML"}
           </button>
         </div>
       </div>
@@ -1088,12 +1768,54 @@ export default function PolicyEditor() {
       <div className="flex flex-1 overflow-hidden">
         {/* ─── Canvas area ─── */}
         <div className="flex-1 overflow-auto p-6">
+
+          {/* ─── Product policies (shown on "View details") ─── */}
+          {runtimeProducts.length > 0 && showRuntimeDetails && (
+            <div className="mb-4">
+              <ProductPoliciesRow scopeKey={scopeKey} scopeLevel={scopeLevel as PolicyScopeLevel} />
+            </div>
+          )}
+
+          {/* ─── Inherited scope sections (always visible) ─── */}
+          {parentScopes.length > 0 && (
+            <div className="space-y-3 mb-4">
+              {parentScopes.map((ps) => (
+                <InheritedScopeSection
+                  key={ps.key}
+                  scopeLabel={ps.label}
+                  scopeLevel={ps.level}
+                  lanes={allScopeLanes.current[ps.key] ?? createDefaultLanes()}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* ─── "Defined at this scope" separator ─── */}
+          {parentScopes.length > 0 && (
+            <div className="flex items-center gap-2 mb-3">
+              <div className="w-1 h-4 rounded-full bg-[#0f62fe]" />
+              <span className="text-[10px]">✏️</span>
+              <span className="text-[11px] font-semibold text-[#0f62fe]">
+                Defined at this scope ({scopeLevelBadge(scopeLevel).label}: {scopeLabel})
+              </span>
+              <div className="flex-1 h-px bg-gray-200" />
+            </div>
+          )}
+
+          {/* ─── Scope hierarchy frames ─── */}
+          <div className={`${parentScopes.length > 0 ? "border-l-2 border-[#0f62fe]/20 pl-3 rounded-sm" : ""}`}>
+          <ScopeFrameWrapper frames={buildScopeFrames(scopeKey, scopeLevel as PolicyScopeLevel)} depth={0}>
           {/* ─── Lanes ─── */}
-          <div className="flex flex-col items-stretch">
+          <div className="flex flex-col items-stretch bg-white rounded-lg">
             {lanes.map((lane, laneIdx) => (
               <div key={lane.id}>
-                {/* Vertical arrow between lanes */}
-                {laneIdx > 0 && <VerticalArrow />}
+                {/* Separator between lanes */}
+                {laneIdx > 0 && (
+                  <>
+                    <VerticalArrow />
+                    <div className="h-px bg-gray-200" />
+                  </>
+                )}
 
                 {/* ─── BACKEND: thin system boundary divider ─── */}
                 {lane.id === "backend" ? (
@@ -1102,64 +1824,81 @@ export default function PolicyEditor() {
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={() => handleDrop(lane.id, lane.nodes.length)}
                   >
-                    <div className="flex items-center gap-2">
-                      <div className="w-0.5 h-2.5 rounded-full bg-[#8a3800] shrink-0" />
-                      <span className="text-[10px] text-[#8d8d8d]">🔁 Request forwarded to backend</span>
+                    {(() => {
+                      const userNodes = lane.nodes.filter(n => n.id !== "forward-request-locked");
+                      const forwardRequestIdx = lane.nodes.findIndex(n => n.id === "forward-request-locked");
+                      const insertBeforeForward = forwardRequestIdx >= 0 ? forwardRequestIdx : lane.nodes.length;
+                      return (
+                        <>
+                          <div className="flex items-center gap-2">
+                            <div className="w-0.5 h-2.5 rounded-full bg-[#8a3800] shrink-0" />
+                            <span className="text-[10px] text-[#8d8d8d]">BACKEND</span>
 
-                      {/* Secondary helper text */}
-                      {lane.nodes.filter(n => n.id !== "forward-request-locked").length > 0 && (
-                        <span className="text-[9px] text-[#a8a8a8]">
-                          · routing, authentication, and retry policies apply
-                        </span>
-                      )}
+                            {userNodes.length > 0 && (
+                              <span className="text-[9px] text-[#a8a8a8]">
+                                · routing, authentication, and retry policies apply
+                              </span>
+                            )}
 
-                      <div className="flex-1" />
+                            <div className="flex-1" />
 
-                      <button
-                        onClick={() => openPicker(lane.id, 0)}
-                        className="text-[10px] text-[#a8a8a8] hover:text-[#525252] transition-colors"
-                        title="Add routing, retry, circuit-breaker, or authentication policy"
-                      >
-                        + policy
-                      </button>
-                      <button
-                        onClick={() => toggleLane(lane.id)}
-                        className="text-[#8d8d8d] hover:text-[#525252] transition-colors"
-                      >
-                        <svg
-                          className={`w-3 h-3 transition-transform duration-200 ${expandedLanes[lane.id] ? "rotate-180" : ""}`}
-                          fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"
-                        >
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
-                        </svg>
-                      </button>
-                    </div>
+                            <button
+                              onClick={() => openPicker(lane.id, insertBeforeForward)}
+                              className="text-[10px] text-[#a8a8a8] hover:text-[#525252] transition-colors"
+                              title="Add routing, retry, circuit-breaker, or authentication policy"
+                            >
+                              + policy
+                            </button>
+                            <button
+                              onClick={() => toggleLane(lane.id)}
+                              className="text-[#8d8d8d] hover:text-[#525252] transition-colors"
+                            >
+                              <svg
+                                className={`w-3 h-3 transition-transform duration-200 ${expandedLanes[lane.id] ? "rotate-180" : ""}`}
+                                fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"
+                              >
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+                              </svg>
+                            </button>
+                          </div>
 
-                    {/* Expanded: show user-added policies as chips */}
-                    {expandedLanes[lane.id] && lane.nodes.filter(n => n.id !== "forward-request-locked").length > 0 && (
-                      <div className="mt-2 pt-2 border-t border-[#e0e0e0]">
-                        <ScrollableFlow>
-                          {lane.nodes.filter(n => n.id !== "forward-request-locked").map((node, idx) => (
-                            <div key={node.id} className="flex items-center">
-                              {idx > 0 && <SmallArrow />}
-                              <div draggable onDragStart={() => handleDragStart(lane.id, idx)}>
-                                <PolicyChip
-                                  node={node}
-                                  isSelected={selectedNodeId === node.id}
-                                  onSelect={() => setSelectedNodeId(selectedNodeId === node.id ? null : node.id)}
-                                  onDelete={() => deletePolicy(node.id)}
-                                />
-                              </div>
+                          {/* Expanded: show user-added policies + locked forward-request */}
+                          {expandedLanes[lane.id] && (
+                            <div className="mt-2 pt-3 border-t border-[#e0e0e0]">
+                              <ScrollableFlow>
+                                {userNodes.map((node, idx) => (
+                                  <div key={node.id} className="flex items-center">
+                                    {idx > 0 && <SmallArrow />}
+                                    <div draggable onDragStart={() => handleDragStart(lane.id, idx)}>
+                                      <PolicyChip
+                                        node={node}
+                                        isSelected={selectedNodeId === node.id}
+                                        onSelect={() => setSelectedNodeId(selectedNodeId === node.id ? null : node.id)}
+                                        onDelete={() => deletePolicy(node.id)}
+                                      />
+                                    </div>
+                                  </div>
+                                ))}
+                                {/* forward-request — always last, locked */}
+                                {userNodes.length > 0 && <SmallArrow />}
+                                <div className="inline-flex items-center border border-[#e0e0e0] bg-[#f4f4f4] rounded px-2.5 py-1.5 gap-1.5 opacity-70" title="forward-request · Always runs last · Cannot be removed">
+                                  <span className="text-xs leading-none">➡️</span>
+                                  <span className="text-xs font-medium text-[#525252] whitespace-nowrap">forward-request</span>
+                                  <span className="text-[9px] text-[#a8a8a8]">🔒</span>
+                                </div>
+                              </ScrollableFlow>
                             </div>
-                          ))}
-                        </ScrollableFlow>
-                      </div>
-                    )}
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 ) : (
                 /* ─── STANDARD LANE (inbound / outbound / on-error) ─── */
                 <div
-                  className="overflow-hidden"
+                  className={`transition-colors duration-200 ${
+                    expandedLanes[lane.id] ? "bg-[#fafcff]" : ""
+                  }`}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={() => handleDrop(lane.id, lane.nodes.length)}
                 >
@@ -1168,9 +1907,9 @@ export default function PolicyEditor() {
                     onClick={() => toggleLane(lane.id)}
                     className="w-full text-left focus:outline-none flex border-b border-[#e0e0e0]"
                   >
-                    <div className={`w-1 shrink-0 ${lane.accentColor}`} />
+                    <div className={`w-1 shrink-0 ${expandedLanes[lane.id] ? lane.accentColor : "bg-gray-300"}`} />
                     <div className="flex items-center gap-3 px-4 py-2.5 flex-1 min-w-0">
-                      <h2 className="text-xs font-semibold tracking-widest uppercase text-[#161616]">{lane.label}</h2>
+                      <h2 className={`text-xs tracking-widest uppercase text-[#161616] ${expandedLanes[lane.id] ? "font-bold" : "font-semibold"}`}>{lane.label}</h2>
                       <div className="flex-1" />
                       {lane.nodes.length > 0 && (
                         <span className="text-[10px] text-[#525252] bg-[#e0e0e0] px-2 py-0.5 rounded">
@@ -1189,16 +1928,21 @@ export default function PolicyEditor() {
                   {/* Collapsible content on white */}
                   {expandedLanes[lane.id] && (
                   <>
-                  <div className="px-5 pt-2.5 pb-1">
+                  <div className="px-5 pt-2.5 pb-1 flex items-center gap-3">
                     <p className="text-xs text-[#525252]">
                       {lane.id === "inbound" && (<>Policies applied <strong>before</strong> the request is sent to the backend</>)}
                       {lane.id === "outbound" && (<>Policies applied <strong>after</strong> the backend response</>)}
                       {lane.id === "on-error" && (<>Policies applied <strong>when</strong> an error occurs</>)}
                     </p>
+                    <span className="text-[9px] text-gray-400 bg-gray-50 border border-gray-200 rounded px-1.5 py-0.5 whitespace-nowrap" title="Execution order in the APIM request pipeline">
+                      {lane.id === "inbound" && "⬇ Executed before backend"}
+                      {lane.id === "outbound" && "⬆ Executed after backend"}
+                      {lane.id === "on-error" && "⚠ Executed only on error"}
+                    </span>
                   </div>
 
                   {/* Policy chips — horizontal flow on white */}
-                  <div className={`px-5 py-4 ${lane.id === "inbound" ? "min-h-[120px]" : "min-h-[60px]"}`}>
+                  <div className={`px-5 pt-5 pb-4 ${lane.id === "inbound" ? "min-h-[120px]" : "min-h-[60px]"}`}>
                     <ScrollableFlow tall={lane.id === "inbound"}>
                       <Connector onAdd={() => openPicker(lane.id, 0)} />
 
@@ -1236,6 +1980,8 @@ export default function PolicyEditor() {
               </div>
             ))}
           </div>
+          </ScopeFrameWrapper>
+          </div>
         </div>
 
         {/* ─── Side panel: Property Editor or XML ─── */}
@@ -1247,10 +1993,12 @@ export default function PolicyEditor() {
           />
         )}
 
-        {showXml && (
+        {showXml && !showEffective && (
           <div className="bg-gray-900 text-green-300 w-96 shrink-0 flex flex-col overflow-hidden border-l border-gray-700">
             <div className="px-5 py-4 border-b border-gray-700 flex items-center justify-between">
-              <h3 className="text-xs font-bold text-gray-300 uppercase tracking-wider">Generated Policy XML</h3>
+              <div>
+                <h3 className="text-xs font-bold text-gray-300 uppercase tracking-wider">Generated Policy XML</h3>
+              </div>
               <button
                 onClick={copyXml}
                 className="text-xs text-gray-400 hover:text-white border border-gray-600 rounded px-2 py-1 hover:border-gray-400 transition-colors"
@@ -1262,6 +2010,18 @@ export default function PolicyEditor() {
               {generatePolicyXml(lanes)}
             </pre>
           </div>
+        )}
+
+        {showEffective && (
+          <EffectivePolicyPanel
+            currentLanes={lanes}
+            currentLabel={scopeLabel}
+            currentLevel={scopeLevel as PolicyScopeLevel}
+            parentLanesList={parentLanesList}
+            parentScopes={parentScopes}
+            onCopy={copyXml}
+            xmlCopied={xmlCopied}
+          />
         )}
       </div>
 
