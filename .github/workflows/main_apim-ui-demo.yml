@@ -10,9 +10,10 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-and-deploy:
     runs-on: ubuntu-latest
     permissions:
+      id-token: write
       contents: read
 
     steps:
@@ -26,31 +27,14 @@ jobs:
       - name: npm install and build
         run: |
           npm install
-          npm run build --if-present
+          npm run build
 
       - name: Prepare standalone package
         run: |
           cp -r .next/static .next/standalone/.next/static
           cp -r public .next/standalone/public
-
-      - name: Upload artifact for deployment job
-        uses: actions/upload-artifact@v4
-        with:
-          name: node-app
-          path: .next/standalone
-
-  deploy:
-    runs-on: ubuntu-latest
-    needs: build
-    permissions:
-      id-token: write
-      contents: read
-
-    steps:
-      - name: Download artifact from build job
-        uses: actions/download-artifact@v4
-        with:
-          name: node-app
+          cd .next/standalone
+          zip -r ../../deploy.zip .
 
       - name: Login to Azure
         uses: azure/login@v2
@@ -59,11 +43,17 @@ jobs:
           tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_F7D6112EAF21411B9947AABB89F56D8E }}
           subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_54A488F889ED46A4815932481020E352 }}
 
+      - name: Disable Oryx build
+        uses: azure/appservice-settings@v1
+        with:
+          app-name: 'apim-ui-demo'
+          app-settings-json: '[{"name":"SCM_DO_BUILD_DURING_DEPLOYMENT","value":"false"}]'
+
       - name: 'Deploy to Azure Web App'
         id: deploy-to-webapp
         uses: azure/webapps-deploy@v3
         with:
           app-name: 'apim-ui-demo'
           slot-name: 'Production'
-          package: .
+          package: deploy.zip
           startup-command: 'node server.js'
